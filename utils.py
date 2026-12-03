@@ -6,6 +6,11 @@ import logging
 import time
 import threading
 from datetime import datetime
+from ipaddress import ip_address
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
+import wave
 from dotenv import load_dotenv
 import requests
 import sounddevice as sd
@@ -125,6 +130,35 @@ def _read_from_env_file(key):
     
     return None
 
+
+def save_env_settings(path: Path, settings: dict) -> None:
+    """Edit settings in place, preserving comments and other assignments."""
+    lines = (
+        path.read_text(encoding="utf-8").splitlines()
+        if path.exists()
+        else ["# GLaSSIST Desktop Settings"]
+    )
+    pending = settings.copy()
+    for index, line in enumerate(lines):
+        key, separator, _ = line.partition("=")
+        key = key.strip()
+        if separator and key in settings:
+            lines[index] = f"{key}={settings[key]}"
+            pending.pop(key, None)
+    lines.extend(f"{key}={value}" for key, value in pending.items())
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+    )
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary:
+            temporary.write("\n".join(lines) + "\n")
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
 def get_output_device_index():
     """Return configured output device index or None for automatic selection."""
     output_device = get_env("HA_OUTPUT_DEVICE_INDEX", -1, int)
@@ -209,6 +243,19 @@ def get_datetime_string():
     """Return formatted date and time string."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+def _ha_http_base(host: str) -> str:
+    """Resolve the configured HA host for audio downloads and synthesis."""
+    host = host.strip().rstrip("/")
+    if host.startswith(("http://", "https://")):
+        return host
+    hostname = urlsplit("//" + host).hostname
+    try:
+        local = ip_address(hostname).is_private
+    except ValueError:
+        local = hostname == "localhost"
+    return f"{'http' if local else 'https'}://{host}"
+
+
 def play_audio_from_url(
     url, host, animation_server=None, done_callback=None, reply_text=None
 ):
@@ -228,14 +275,13 @@ def play_audio_from_url(
         _is_local = os.path.isabs(url) or _re.match(r'^[A-Za-z]:[/\\]', url)
 
         reply_audio = None
-        reply_engine = get_env("HA_REPLY_TTS_ENGINE")
-        if reply_text and reply_engine:
+        reply_engine = get_env("HA_REPLY_TTS_ENGINE") if reply_text else None
+        if reply_engine:
             from reply_audio import fetch_wav
-            import wave
 
             try:
                 reply_audio = fetch_wav(
-                    get_env("HA_REPLY_TTS_BASE_URL", ""),
+                    _ha_http_base(host),
                     get_env("HA_TOKEN", ""),
                     reply_engine,
                     get_env("HA_REPLY_TTS_LANGUAGE", ""),
@@ -257,14 +303,7 @@ def play_audio_from_url(
             logger.info(f"Playing local audio file: {local_path}")
             data, samplerate = sf.read(local_path)
         else:
-            if url.startswith('/'):
-                if host.startswith(('localhost', '127.0.0.1', '192.168.', '10.', '172.')):
-                    protocol = "http"
-                else:
-                    protocol = "https"
-                full_url = f"{protocol}://{host}{url}"
-            else:
-                full_url = url
+            full_url = _ha_http_base(host) + url if url.startswith("/") else url
 
             logger.info(f"Downloading audio from: {full_url}")
 
@@ -321,7 +360,7 @@ def play_audio_from_url(
             logger.info(f"Resampling audio from {samplerate}Hz to {output_sample_rate}Hz")
             data = _resample_audio(data, samplerate, output_sample_rate)
             samplerate = output_sample_rate
-        if reply_text and reply_engine:
+        if reply_engine:
             tail_ms = 350
             tail_samples = round(samplerate * tail_ms / 1000)
             data = np.pad(data, [(0, tail_samples)] + [(0, 0)] * (data.ndim - 1))

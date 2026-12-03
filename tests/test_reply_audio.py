@@ -61,7 +61,15 @@ def test_download_stays_on_configured_home_assistant(monkeypatch, pcm_reply):
     )
 
 
-def test_completion_waits_for_audio_and_padding(monkeypatch, pcm_reply):
+@pytest.mark.parametrize(
+    ("host", "expected_url"),
+    [
+        ("192.168.0.20:8123", "http://192.168.0.20:8123"),
+        ("ha.example.com", "https://ha.example.com"),
+        ("http://homeassistant.local:8123", "http://homeassistant.local:8123"),
+    ],
+)
+def test_completion_waits_for_audio_and_padding(monkeypatch, pcm_reply, host, expected_url):
     """Queue the original PCM and the trailing silence before reporting completion."""
     samples, _, streaming = pcm_reply
     outcomes = []
@@ -71,16 +79,18 @@ def test_completion_waits_for_audio_and_padding(monkeypatch, pcm_reply):
         "HA_OUTPUT_SAMPLE_RATE": 16000,
     }
     monkeypatch.setattr(utils, "get_env", lambda key, default=None, *_: settings.get(key, default))
-    monkeypatch.setattr(reply_audio, "fetch_wav", lambda *_: reply_audio.decode_wav(streaming))
+    fetch_wav = Mock(return_value=reply_audio.decode_wav(streaming))
+    monkeypatch.setattr(reply_audio, "fetch_wav", fetch_wav)
     monkeypatch.setattr(utils.sd, "play", play)
     monkeypatch.setattr(utils.sd, "wait", lambda: outcomes.append("audio drained"))
 
     assert utils.play_audio_from_url(
         "http://ha.invalid:8123/api/tts_proxy/original",
-        "ha.invalid:8123",
+        host,
         reply_text="Test",
         done_callback=lambda: outcomes.append("callback"),
     )
+    assert fetch_wav.call_args.args[0] == expected_url
     waveform, rate = play.call_args.args
     assert len(waveform) == len(samples) + round(rate * 0.350)
     np.testing.assert_allclose(waveform[: len(samples)], samples / 32768)
