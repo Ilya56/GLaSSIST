@@ -64,6 +64,9 @@ class DummyAnimationServer:
     def send_audio_data(self, audio_chunk, sample_rate=16000):
         """Do nothing - no animation to update."""
         pass
+
+    def show_indicator(self, phase, cue=None):
+        """Skip the local indicator when animations are disabled."""
     
     def send_response_text(self, text):
         """Just log the response text."""

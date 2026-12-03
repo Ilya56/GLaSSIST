@@ -19,6 +19,7 @@ class AnimationServer:
         self.loop = None
         self.thread = None
         self.current_state = "hidden"
+        self._indicator_phase = None
         self.audio_data_buffer = []
         
     def start(self):
@@ -57,6 +58,11 @@ class AnimationServer:
                 "type": "state_change",
                 "state": self.current_state
             })
+            if self._indicator_phase is not None:
+                await self._send_to_client(websocket, {
+                    "type": "status_indicator",
+                    "phase": self._indicator_phase,
+                })
             
             async for message in websocket:
                 try:
@@ -119,6 +125,16 @@ class AnimationServer:
         """Thread-safe broadcast - call from main thread"""
         if self.loop and self.loop.is_running():
             asyncio.run_coroutine_threadsafe(self._broadcast(data), self.loop)
+
+    def show_indicator(self, phase: str, cue: Optional[str] = None) -> None:
+        """Send the satellite phase and, optionally, a one-shot visual cue."""
+        if phase == self._indicator_phase and cue is None:
+            return
+        self._indicator_phase = phase
+        data = {"type": "status_indicator", "phase": phase}
+        if cue is not None:
+            data["cue"] = cue
+        self._safe_broadcast(data)
     
     def change_state(self, new_state: str, error_message: str = None, success_message: str = None, **kwargs):
         if new_state == self.current_state and not error_message and not success_message:

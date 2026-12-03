@@ -344,6 +344,30 @@ The app plays sounds from `sound/` directory:
 - `HA_ANIMATIONS_ENABLED` - Enable visual animations with Three.js (true/false)
 - `ANIMATION_PORT` - Animation server port (default: 8765)
 
+### ESPHome satellite indicator preview
+
+With GLaSSIST in ESPHome mode and animations enabled, open
+[`frontend/status_indicator.html`](frontend/status_indicator.html) on the
+same computer. The preview opens its own connection to the existing local
+animation server at `ws://localhost:8765`.
+
+| Satellite event | Preview |
+| --- | --- |
+| Local wake word detected | One short white flash |
+| Microphone audio being sent to Assist | Steady cyan |
+| Speech ended and Assist is processing | Slow amber pulse |
+| The reply is playing through the selected output | Steady violet until playback finishes |
+| Pipeline, playback, or connection failure | Two short orange flashes |
+| Waiting for the wake word | Dim ring |
+
+The socket sends `{"type":"status_indicator","phase":"listening"}` and adds
+a `cue` field for `wake` and `error`. New connections receive the current
+phase. These messages carry only the phase and optional cue.
+
+This preview runs on screen. Jabra's documented LED customization API does
+not include the Speak2 55, and GLaSSIST does not have a confirmed hardware
+mute signal for it. The device continues to handle its own mute indication.
+
 ### Device Selection
 - `HA_MICROPHONE_INDEX` - Specific microphone ID (-1 for automatic)
 - `HA_OUTPUT_DEVICE_INDEX` - Specific output device ID (-1 for automatic)
