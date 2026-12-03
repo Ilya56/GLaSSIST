@@ -283,9 +283,22 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None):
                 except:
                     pass
             except Exception as e:
-                logger.warning(f"audioread failed, falling back to soundfile: {e}")
+                logger.debug("audioread unavailable, using bundled audio decoders: %s", e)
                 audio_buffer.seek(0)
-                data, samplerate = sf.read(audio_buffer)
+                with sf.SoundFile(audio_buffer) as audio:
+                    if audio.subtype == "MPEG_LAYER_III":
+                        import miniaudio
+
+                        # libsndfile can underestimate the length of a VBR MP3
+                        # without a Xing header. Decode every MPEG frame instead.
+                        decoded = miniaudio.mp3_read_f32(response.content)
+                        data = np.asarray(decoded.samples, dtype=np.float32)
+                        if decoded.nchannels > 1:
+                            data = data.reshape(-1, decoded.nchannels)
+                        samplerate = decoded.sample_rate
+                        logger.info("Decoded MP3 with miniaudio: %d frames", len(data))
+                    else:
+                        data, samplerate = audio.read(), audio.samplerate
         output_device_index = get_output_device_index()
         output_sample_rate = get_output_sample_rate()
         if output_device_index is not None:
