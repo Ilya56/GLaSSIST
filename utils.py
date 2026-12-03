@@ -209,7 +209,9 @@ def get_datetime_string():
     """Return formatted date and time string."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-def play_audio_from_url(url, host, animation_server=None, done_callback=None):
+def play_audio_from_url(
+    url, host, animation_server=None, done_callback=None, reply_text=None
+):
     """
     Play audio from given URL using sounddevice and soundfile.
     Optionally send FFT data to animation server during playback.
@@ -225,7 +227,32 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None):
         import re as _re
         _is_local = os.path.isabs(url) or _re.match(r'^[A-Za-z]:[/\\]', url)
 
-        if _is_local:
+        reply_audio = None
+        reply_engine = get_env("HA_REPLY_TTS_ENGINE")
+        if reply_text and reply_engine:
+            from reply_audio import fetch_wav
+            import wave
+
+            try:
+                reply_audio = fetch_wav(
+                    get_env("HA_REPLY_TTS_BASE_URL", ""),
+                    get_env("HA_TOKEN", ""),
+                    reply_engine,
+                    get_env("HA_REPLY_TTS_LANGUAGE", ""),
+                    get_env("HA_REPLY_TTS_VOICE", ""),
+                    reply_text,
+                )
+            except (
+                requests.RequestException, ValueError, TypeError, wave.Error, EOFError
+            ) as err:
+                logger.warning(
+                    "PCM reply unavailable (%s); using the satellite audio URL",
+                    type(err).__name__,
+                )
+
+        if reply_audio is not None:
+            data, samplerate = reply_audio
+        elif _is_local:
             local_path = os.path.normpath(url)
             logger.info(f"Playing local audio file: {local_path}")
             data, samplerate = sf.read(local_path)
@@ -294,6 +321,16 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None):
             logger.info(f"Resampling audio from {samplerate}Hz to {output_sample_rate}Hz")
             data = _resample_audio(data, samplerate, output_sample_rate)
             samplerate = output_sample_rate
+        if reply_text and reply_engine:
+            tail_ms = 350
+            tail_samples = round(samplerate * tail_ms / 1000)
+            data = np.pad(data, [(0, tail_samples)] + [(0, 0)] * (data.ndim - 1))
+            logger.info(
+                "Satellite reply format=%s, output=%s, tail=%d ms",
+                "PCM WAV" if reply_audio is not None else "original",
+                output_device_index,
+                tail_ms,
+            )
         if animation_server:
             logger.info(f"Playing with FFT analysis (samplerate: {samplerate})...")
             result = _play_with_fft_analysis(

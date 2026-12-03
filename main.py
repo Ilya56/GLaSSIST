@@ -869,13 +869,13 @@ class HAAssistApp:
         port = utils.get_env("ESPHOME_PORT", 6053, int)
         pipeline_id = utils.get_env("HA_PIPELINE_ID")
 
-        def on_tts_url(url: str, done_callback=None):
+        def on_tts_url(url: str, done_callback=None, reply_text=None):
             """Play TTS audio from URL, call done_callback when finished."""
             host = utils.get_env("HA_HOST", "")
             threading.Thread(
                 target=utils.play_audio_from_url,
                 args=(url, host, self.animation_server),
-                kwargs={"done_callback": done_callback},
+                kwargs={"done_callback": done_callback, "reply_text": reply_text},
                 daemon=True,
             ).start()
 

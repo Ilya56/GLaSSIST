@@ -125,7 +125,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._device_name = device_name
         self._mac_address = mac_address
         self._animation_server = animation_server
-        self._on_tts_url = on_tts_url          # callback(url: str, done_callback)
+        self._on_tts_url = on_tts_url          # callback(url, done_callback, reply_text)
         self._on_tts_finished = on_tts_finished  # callback() — called when TTS done
         self._pipeline_id = pipeline_id
 
@@ -293,7 +293,9 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
                 _LOGGER.info("Conversation mode active — will continue after TTS")
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_PROGRESS:
-            if data.get("tts_start_streaming") == "1":
+            if data.get("tts_start_streaming") == "1" and not utils.get_env(
+                "HA_REPLY_TTS_ENGINE"
+            ):
                 self._play_tts()
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START:
@@ -402,7 +404,12 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             return
         self._tts_played = True
         _LOGGER.debug("Playing TTS: %s", self._tts_url)
-        self._on_tts_url(self._tts_url, done_callback=self._tts_finished)
+        if self._tts_text and utils.get_env("HA_REPLY_TTS_ENGINE"):
+            self._on_tts_url(
+                self._tts_url, done_callback=self._tts_finished, reply_text=self._tts_text
+            )
+        else:
+            self._on_tts_url(self._tts_url, done_callback=self._tts_finished)
 
     def _play_tts_sequence(self, urls: list, done_callback: callable) -> None:
         """Play a sequence of URLs (for announce preannounce + main audio)."""
