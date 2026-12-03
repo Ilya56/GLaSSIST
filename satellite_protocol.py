@@ -139,6 +139,9 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._continue_conversation = False
         self._timer_active = False
         self._speech_end_handled = False
+        self._ha_ready = False
+        self._indicator_phase = "offline"
+        self._indicator_run = 0
         self._known_timer_ids: Set[str] = set()  # timers started in this session
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -246,6 +249,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
                 max_active_wake_words=0,
             )
             _LOGGER.info("Connected to Home Assistant (VoiceAssistantConfigurationRequest)")
+            self._ha_ready = True
+            self._show_indicator("idle")
             self._set_animation("idle")
 
         elif isinstance(msg, VoiceAssistantSetConfiguration):
@@ -276,6 +281,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             self._block_wake_words = True
             self._speech_end_handled = False
             self._set_animation("listening")
+            self._show_indicator("listening")
 
         elif event_type in (
             VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
@@ -286,6 +292,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             self._speech_end_handled = True
             self._is_streaming_audio = False
             self._set_animation("processing")
+            self._show_indicator("processing")
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_END:
             if data.get("continue_conversation") == "1":
@@ -325,6 +332,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             self._block_wake_words = False
             self._speech_end_handled = False
             self._set_animation("error")
+            self._indicator_run += 1
+            self._show_indicator("idle", cue="error")
 
     def _handle_timer_event(self, event_type: VoiceAssistantTimerEventType, timer_id: str = "") -> None:
         _LOGGER.debug("Timer event: %s (id=%s)", event_type.name, timer_id)
@@ -355,6 +364,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
     # -------------------------------------------------------------------------
 
     def _start_pipeline_run(self) -> None:
+        self._indicator_run += 1
         request = VoiceAssistantRequest(start=True)
         if self._pipeline_id:
             # pipeline_id is passed via HA configuration, not the protobuf message,
@@ -375,7 +385,10 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             _LOGGER.exception("Failed to send pipeline start request; resetting state")
             self._pipeline_active = False
             self._is_streaming_audio = False
+            self._block_wake_words = False
+            self._show_indicator("idle", cue="error")
             return
+        self._show_indicator("listening")
         utils.play_feedback_sound("activation")
         self._set_animation("listening")
         _LOGGER.info("Pipeline run started")
@@ -402,7 +415,27 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             return
         self._tts_played = True
         _LOGGER.debug("Playing TTS: %s", self._tts_url)
-        self._on_tts_url(self._tts_url, done_callback=self._tts_finished)
+        run = self._indicator_run
+
+        def playback_status(status: str) -> None:
+            """Deliver audio-thread notifications on the protocol loop."""
+            if self._loop is not None and self._loop.is_running():
+                self._loop.call_soon_threadsafe(self._show_playback_status, run, status)
+
+        self._on_tts_url(
+            self._tts_url,
+            done_callback=self._tts_finished,
+            playback_status=playback_status,
+        )
+
+    def _show_playback_status(self, run: int, status: str) -> None:
+        """Show audio status while it belongs to the current Assist run."""
+        if run != self._indicator_run or self._transport is None:
+            return
+        if status == "error":
+            self._show_indicator("idle", cue="error")
+        elif status == "started":
+            self._show_indicator("speaking")
 
     def _play_tts_sequence(self, urls: list, done_callback: callable) -> None:
         """Play a sequence of URLs (for announce preannounce + main audio)."""
@@ -428,6 +461,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
 
     def _tts_finished_on_loop(self) -> None:
         """Runs on the asyncio event loop thread."""
+        self._indicator_run += 1
+        self._show_indicator("idle" if self._transport is not None else "offline")
         _LOGGER.info(
             "_tts_finished_on_loop: continue_conversation=%s pipeline_active=%s",
             self._continue_conversation,
@@ -535,6 +570,12 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
     # Animation helpers
     # -------------------------------------------------------------------------
 
+    def _show_indicator(self, phase: str, cue: Optional[str] = None) -> None:
+        """Publish a status for the local visual indicator."""
+        self._indicator_phase = phase
+        if self._animation_server is not None:
+            self._animation_server.show_indicator(phase, cue)
+
     def _set_animation(self, state: str) -> None:
         if self._animation_server is None:
             return
@@ -560,6 +601,10 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             self._loop = None
 
     def connection_lost(self, exc) -> None:
+        if self._ha_ready:
+            self._show_indicator("offline", cue="error")
+            self._ha_ready = False
+        self._indicator_run += 1
         super().connection_lost(exc)
         self._pipeline_active = False
         self._is_streaming_audio = False
@@ -620,6 +665,8 @@ class SatelliteServer:
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
+        if self._animation_server is not None:
+            self._animation_server.show_indicator("offline")
         self._server = await loop.create_server(
             self._make_protocol,
             host="0.0.0.0",
@@ -707,19 +754,25 @@ class SatelliteServer:
 
     def wakeup(self) -> None:
         """Trigger pipeline run on wake word detection."""
-        if self._protocol:
+        phase = self._protocol._indicator_phase if self.is_connected else "offline"
+        if self._animation_server is not None:
+            self._animation_server.show_indicator(phase, cue="wake")
+        if self.is_connected:
             self._protocol.wakeup()
         else:
             _LOGGER.warning("Wake word detected but HA not connected — ignoring")
             if self._animation_server:
+                self._animation_server.show_indicator("offline", cue="error")
                 self._animation_server.show_error("Brak połączenia z Home Assistant", duration=3.0)
 
     def start_conversation(self) -> None:
         """Trigger pipeline run from hotkey / tray menu."""
-        if self._protocol:
+        if self.is_connected:
             self._protocol.start_conversation()
         else:
             _LOGGER.warning("Voice trigger but HA not connected")
+            if self._animation_server is not None:
+                self._animation_server.show_indicator("offline", cue="error")
 
     def stop_timer(self) -> None:
         """Stop looping timer sound."""

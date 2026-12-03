@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GLaSSIST satellite indicator</title>
+    <style>
+        html { color-scheme: dark; }
+        body {
+            background: #10151d;
+            color: #e1e8f0;
+            display: grid;
+            font: 1rem system-ui, sans-serif;
+            margin: 0;
+            min-height: 100vh;
+            place-content: center;
+            text-align: center;
+        }
+        #ring {
+            aspect-ratio: 1;
+            border: 0.55rem solid currentColor;
+            border-radius: 50%;
+            color: #465262;
+            margin: 1rem auto;
+            width: min(52vw, 11rem);
+        }
+        #ring[data-phase="listening"] { color: #5ee5ff; }
+        #ring[data-phase="processing"] {
+            color: #f4bc67;
+            animation: pulse 2s ease-in-out infinite;
+        }
+        #ring[data-phase="speaking"] { color: #be9bff; }
+        #ring[data-cue="wake"] { color: #fff; animation: none; }
+        #ring[data-cue="error"] { color: #ff906a; animation: two-flashes 620ms linear; }
+        @keyframes pulse {
+            0%, 100% { opacity: 0.28; }
+            50% { opacity: 1; }
+        }
+        @keyframes two-flashes {
+            0%, 27%, 52%, 79% { opacity: 1; }
+            28%, 51%, 80%, 100% { opacity: 0.15; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            #ring[data-phase="processing"] { animation: none; }
+        }
+    </style>
+</head>
+<body>
+    <div id="ring" aria-hidden="true"></div>
+    <p id="status" role="status">Connecting to GLaSSIST…</p>
+    <script>
+        const ring = document.getElementById('ring');
+        const status = document.getElementById('status');
+        const labels = {
+            offline: 'Home Assistant disconnected',
+            idle: 'Waiting for wake word',
+            listening: 'Listening',
+            processing: 'Processing',
+            speaking: 'Speaking',
+        };
+        const cueLabels = { wake: 'Wake word detected', error: 'Error or disconnected' };
+        let pendingError = false;
+        let cueTimer;
+
+        function updateLabel() {
+            status.textContent = cueLabels[ring.dataset.cue] || labels[ring.dataset.phase]
+                || 'Connecting to GLaSSIST…';
+        }
+
+        function showCue(cue) {
+            if (ring.dataset.cue) {
+                if (ring.dataset.cue === 'wake' && cue === 'error') {
+                    pendingError = true;
+                }
+                if (cue !== 'wake' || ring.dataset.cue === 'wake') {
+                    return;
+                }
+                clearTimeout(cueTimer);
+            }
+            ring.dataset.cue = cue;
+            updateLabel();
+            cueTimer = setTimeout(() => {
+                delete ring.dataset.cue;
+                if (pendingError) {
+                    pendingError = false;
+                    showCue('error');
+                } else {
+                    updateLabel();
+                }
+            }, cue === 'wake' ? 180 : 620);
+        }
+
+        function connect() {
+            const socket = new WebSocket('ws://localhost:8765');
+            let receivedPhase = false;
+            socket.addEventListener('message', event => {
+                const data = JSON.parse(event.data);
+                if (data.type !== 'status_indicator' || !Object.hasOwn(labels, data.phase)) {
+                    return;
+                }
+                ring.dataset.phase = data.phase;
+                if (Object.hasOwn(cueLabels, data.cue)) {
+                    showCue(data.cue);
+                } else if (!receivedPhase && data.phase === 'offline') {
+                    showCue('error');
+                }
+                receivedPhase = true;
+                updateLabel();
+            });
+            socket.addEventListener('close', () => {
+                delete ring.dataset.phase;
+                if (receivedPhase) {
+                    showCue('error');
+                }
+                updateLabel();
+                setTimeout(connect, 2000);
+            });
+        }
+
+        connect();
+    </script>
+</body>
+</html>

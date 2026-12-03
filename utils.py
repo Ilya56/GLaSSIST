@@ -209,19 +209,23 @@ def get_datetime_string():
     """Return formatted date and time string."""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-def play_audio_from_url(url, host, animation_server=None, done_callback=None):
+def play_audio_from_url(
+    url, host, animation_server=None, done_callback=None, playback_status=None
+):
     """
     Play audio from given URL using sounddevice and soundfile.
     Optionally send FFT data to animation server during playback.
-    done_callback is called when playback finishes (used by ESPHome satellite mode).
+    playback_status reports "started" after opening the output and "error" on failure.
+    done_callback is called after playback or failure (used by ESPHome satellite mode).
     """
     logger = setup_logger()
     
-    if not url:
-        logger.error("No audio file URL provided")
-        return False
-    
+    result = False
     try:
+        if not url:
+            logger.error("No audio file URL provided")
+            return False
+
         import re as _re
         _is_local = os.path.isabs(url) or _re.match(r'^[A-Za-z]:[/\\]', url)
 
@@ -300,7 +304,8 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None):
                 data,
                 samplerate,
                 animation_server,
-                output_device_index
+                output_device_index,
+                playback_status=playback_status,
             )
         else:
             logger.info(f"Standard playback (samplerate: {samplerate})...")
@@ -308,27 +313,32 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None):
                 sd.play(data, samplerate, device=output_device_index)
             else:
                 sd.play(data, samplerate)
+            if playback_status:
+                playback_status("started")
             sd.wait()
             logger.info("Audio playback completed")
             result = True
 
+        return result
+
+    except Exception as e:
+        logger.exception(f"Audio playback error: {str(e)}")
+        return False
+    finally:
+        if playback_status and not result:
+            try:
+                playback_status("error")
+            except Exception as e:
+                logger.error(f"playback_status error: {e}")
         if done_callback:
             try:
                 done_callback()
             except Exception as e:
                 logger.error(f"done_callback error: {e}")
-        return result
 
-    except Exception as e:
-        logger.exception(f"Audio playback error: {str(e)}")
-        if done_callback:
-            try:
-                done_callback()
-            except Exception:
-                pass
-        return False
-
-def _play_with_fft_analysis(audio_data, samplerate, animation_server, output_device_index=None):
+def _play_with_fft_analysis(
+    audio_data, samplerate, animation_server, output_device_index=None, playback_status=None
+):
     """
     Play audio and simultaneously send FFT data to animation server.
     Uses simple sd.play() + sd.wait() for reliable playback.
@@ -387,12 +397,14 @@ def _play_with_fft_analysis(audio_data, samplerate, animation_server, output_dev
         if output_device_index is not None:
             play_kwargs['device'] = output_device_index
 
-        sd.play(audio_data, samplerate, **play_kwargs)
-        sd.wait()  # Block until playback is complete
-
-        # Stop FFT thread
-        stop_fft.set()
-        fft_thread.join(timeout=1.0)
+        try:
+            sd.play(audio_data, samplerate, **play_kwargs)
+            if playback_status:
+                playback_status("started")
+            sd.wait()  # Block until playback is complete
+        finally:
+            stop_fft.set()
+            fft_thread.join(timeout=1.0)
 
         logger.info("FFT analysis playback completed")
         return True
